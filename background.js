@@ -147,7 +147,59 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  // 直接把图片或视频写入共享目录博主文件夹(不打包 ZIP,不弹另存为框)
+  // 为单篇笔记申请组号并确保博主目录与 01-视频 子目录已建好
+  if (msg.type === 'prepare-note-local') {
+    (async () => {
+      try {
+        const resp = await fetch(`${LOCAL_SAVER_BASE}/prepare-note`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ author: msg.author }),
+          signal: AbortSignal.timeout(10000),
+        });
+        const data = await resp.json();
+        sendResponse(data);
+      } catch (e) {
+        sendResponse({
+          ok: false,
+          error: `无法连接本机保存服务(${e && e.message ? e.message : '未启动'})，请运行 一键启动保存服务.bat`,
+        });
+      }
+    })();
+    return true;
+  }
+
+  // 逐个保存单张图片或单个视频(优先只传 URL 由本机直下,彻底告别 64MiB sendMessage 上限)
+  if (msg.type === 'save-file-local') {
+    (async () => {
+      try {
+        const resp = await fetch(`${LOCAL_SAVER_BASE}/save-file`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            author: msg.author,
+            groupLabel: msg.groupLabel,
+            kind: msg.kind,
+            index: msg.index,
+            candidates: msg.candidates || [],
+            b64: msg.b64 || '',
+            ext: msg.ext || '',
+          }),
+          signal: AbortSignal.timeout(LOCAL_SAVER_TIMEOUT_MS),
+        });
+        const data = await resp.json();
+        sendResponse(data);
+      } catch (e) {
+        sendResponse({
+          ok: false,
+          error: `保存单文件失败(${e && e.message ? e.message : '本机服务未启动'})`,
+        });
+      }
+    })();
+    return true;
+  }
+
+  // 直接把图片或视频写入共享目录博主文件夹(兼容旧接口)
   if (msg.type === 'save-note-local') {
     (async () => {
       try {

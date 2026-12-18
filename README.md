@@ -1,4 +1,4 @@
-# 小红书素材下载器（团队定制版 v1.6.1）
+# 小红书素材下载器（团队定制版 v1.7.0）
 
 > 基于 [zack6116/xiaohongshu-download-chrome-plugin](https://github.com/zack6116/xiaohongshu-download-chrome-plugin) 深度定制：支持每篇/每排勾选下载、真原图与无水印原视频抓取、直接落盘局域网共享目录（无需压缩包、无需弹窗选路径）。
 

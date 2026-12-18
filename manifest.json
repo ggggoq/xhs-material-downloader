@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "小红书笔记下载器",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "description": "在小红书网页版一键保存单篇或博主多篇笔记原图/无水印原视频到共享文件夹",
   "permissions": ["downloads"],
   "host_permissions": [

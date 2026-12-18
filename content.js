@@ -800,22 +800,20 @@
   }
 
   /**
-   * 抓取一篇笔记的媒体素材(不要文案 .md 和压缩包):
-   *  - 图文笔记:全部高清原图直接写入 <博主文件夹>\<组号>（1）.jpg ...
-   *  - 视频笔记:视频写入 <博主文件夹>\01-视频\<组号>（1）.mp4,同时把视频封面图写入 <博主文件夹>\<组号>（1）.jpg
+   * 抓取一篇笔记的媒体素材(不要文案 .md 和压缩包,彻底绕开 64MiB sendMessage 上限):
+   *  - 先向本机服务申请组号并确保 <博主> 及 <博主>\01-视频 目录存在
+   *  - 图文笔记:只传每张原图的候选 URL 给本机服务直下落盘(零 base64 膨胀);遇纯 webp/avif 时再浏览器单张转 JPG 补传
+   *  - 视频笔记:视频流式写入 <博主>\01-视频\<组号>（1）.mp4,同时把封面原图写入 <博主>\<组号>（1）.jpg
    */
   async function saveNoteImagesToFolder(note) {
-    const date = fmtYMD(note.time || Date.now());
-    const title = sanitizeFilename(note.title || note.noteId);
     const author = sanitizeFilename(note.author || '未知博主');
-    const folderName = `${title}-${date}`;
     const errors = [];
 
     const videoCandidates = note.video && Array.isArray(note.video.candidates) ? note.video.candidates : [];
-    const videosPayload = videoCandidates.length > 0 ? [{ candidates: videoCandidates, ext: 'mp4' }] : [];
+    const hasVideo = videoCandidates.length > 0;
     const hasImages = Array.isArray(note.images) && note.images.length > 0;
 
-    if (!videosPayload.length && !hasImages) {
+    if (!hasVideo && !hasImages) {
       return {
         errors: [],
         isVideo: false,
@@ -823,65 +821,100 @@
         videoCount: 0,
         count: 0,
         totalBytes: 0,
+        groupLabel: '',
         authorDir: '',
         noteDir: '',
         skipped: true,
       };
     }
 
-    // 抓取图片(图文为全部原图,视频笔记为视频封面图)
-    const imagesPayload = [];
-    let imageBytes = 0;
+    // 1) 向本机服务申请组号(如 01、02...)并自动创建博主目录及 01-视频 子目录
+    const prep = await chrome.runtime.sendMessage({ type: 'prepare-note-local', author });
+    if (!prep || !prep.ok) {
+      throw new Error((prep && prep.error) || '本机保存服务初始化目录失败');
+    }
+    const { groupLabel, authorDir } = prep;
+
+    let videoCount = 0;
+    let imageCount = 0;
+    let totalBytes = 0;
+
+    // 2) 保存视频(直传 URL 流式写入 01-视频)
+    if (hasVideo && !state.cancelled) {
+      const vRes = await chrome.runtime.sendMessage({
+        type: 'save-file-local',
+        author,
+        groupLabel,
+        kind: 'video',
+        index: 1,
+        candidates: videoCandidates,
+        ext: 'mp4',
+      });
+      if (!vRes || !vRes.ok) {
+        errors.push(`视频(${(vRes && vRes.error) || '下载失败'})`);
+      } else {
+        videoCount += 1;
+        totalBytes += vRes.bytes || 0;
+      }
+    }
+
+    // 3) 逐张保存图片(优先只传 URL 由 Node 直下原图;遇 webp/avif 再单张浏览器转 JPG 补传)
     let i = 0;
     for (const img of hasImages ? note.images : []) {
       if (state.cancelled) break;
       i += 1;
+      const targetIndex = imageCount + 1;
+      const candidates = Array.isArray(img.candidates) && img.candidates.length ? img.candidates : [img.url];
       try {
-        const file = await fetchBestImage(img);
-        const name = `${pad2(i)}.${file.ext}`;
-        imageBytes += file.data.length;
-        imagesPayload.push({ name, b64: bytesToBase64(file.data) });
+        const directRes = await chrome.runtime.sendMessage({
+          type: 'save-file-local',
+          author,
+          groupLabel,
+          kind: 'image',
+          index: targetIndex,
+          candidates,
+        });
+        if (directRes && directRes.ok && directRes.saved) {
+          imageCount += 1;
+          totalBytes += directRes.bytes || 0;
+        } else {
+          // 仅在纯 webp/avif 需转码或 Node 直连失败时,由浏览器单张抓取并转码补传
+          const file = await fetchBestImage(img);
+          const upRes = await chrome.runtime.sendMessage({
+            type: 'save-file-local',
+            author,
+            groupLabel,
+            kind: 'image',
+            index: targetIndex,
+            b64: bytesToBase64(file.data),
+            ext: file.ext,
+          });
+          if (!upRes || !upRes.ok || !upRes.saved) {
+            throw new Error((upRes && upRes.error) || '单图补传落盘失败');
+          }
+          imageCount += 1;
+          totalBytes += upRes.bytes || file.data.length;
+        }
       } catch (e) {
         errors.push(`图${i}(${e.message})`);
       }
       await sleep(MEDIA_GAP_MS);
     }
 
-    if (state.cancelled || (!imagesPayload.length && !videosPayload.length)) {
-      return {
-        errors,
-        isVideo: videosPayload.length > 0,
-        imageCount: 0,
-        videoCount: 0,
-        count: 0,
-        totalBytes: 0,
-        authorDir: '',
-        noteDir: '',
-        skipped: false,
-      };
-    }
-
-    const res = await chrome.runtime.sendMessage({
-      type: 'save-note-local',
-      author,
-      folderName,
-      images: imagesPayload,
-      videos: videosPayload,
-    });
-    if (!res || !res.ok) {
-      throw new Error((res && res.error) || '写入共享目录失败');
+    if (!videoCount && !imageCount && errors.length) {
+      throw new Error(errors.join('; '));
     }
 
     return {
       errors,
-      isVideo: videosPayload.length > 0,
-      imageCount: res.imageCount ?? imagesPayload.length,
-      videoCount: res.videoCount ?? videosPayload.length,
-      count: res.count || imagesPayload.length + videosPayload.length,
-      totalBytes: res.totalBytes || imageBytes,
-      groupLabel: res.groupLabel || '',
-      authorDir: res.authorDir || '',
-      noteDir: res.noteDir || res.authorDir || '',
+      isVideo: hasVideo,
+      imageCount,
+      videoCount,
+      count: imageCount + videoCount,
+      totalBytes,
+      groupLabel,
+      authorDir: authorDir || '',
+      noteDir: authorDir || '',
       skipped: false,
     };
   }
