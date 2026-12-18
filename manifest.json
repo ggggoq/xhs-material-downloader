@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "小红书笔记下载器",
+  "version": "1.6.1",
+  "description": "在小红书网页版一键保存单篇或博主多篇笔记原图/无水印原视频到共享文件夹",
+  "permissions": ["downloads"],
+  "host_permissions": [
+    "https://*.xhscdn.com/*",
+    "https://*.rednotecdn.com/*",
+    "https://ci.xiaohongshu.com/*",
+    "http://127.0.0.1:18923/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*.xiaohongshu.com/*"],
+      "js": ["main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["*://*.xiaohongshu.com/*"],
+      "js": ["zip.js", "content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}
